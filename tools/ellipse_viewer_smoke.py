@@ -1,0 +1,121 @@
+"""Run with Kit --exec in a disposable viewer instance. Never attach to a live study."""
+
+import asyncio
+import gc
+import os
+import tempfile
+import traceback
+from pathlib import Path
+
+import omni.kit.app
+import omni.kit.viewport.utility as vu
+import omni.usd
+from nycu.ellipse_calibration.extension import EllipseCalibration
+from usdz_folder_browser.extension import UsdzFolderBrowserExtension
+
+app = omni.kit.app.get_app()
+
+
+async def wait(n):
+    for _ in range(n):
+        await app.next_update_async()
+
+
+def instance(cls):
+    return next(obj for obj in gc.get_objects() if type(obj) is cls)
+
+
+async def smoke():
+    await wait(90)
+    e = instance(EllipseCalibration)
+    browser = instance(UsdzFolderBrowserExtension)
+    scene = Path(os.environ["ELLIPSE_SMOKE_USDZ"]).resolve(strict=True)
+    browser._state.files = [str(scene)]
+    browser._state.index = 0
+    browser._on_load()
+    while (
+        not browser.initialized_camera
+        or browser.initialized_camera[0] != e.ctx.get_stage_id()
+    ):
+        await wait(1)
+    await wait(80)
+    vp = vu.get_active_viewport()
+    vp.camera_path = "/BrowserCamera"
+    stage = e.ctx.get_stage()
+    layers = list(stage.GetSessionLayer().subLayerPaths)
+    e.start("-Y")
+    await e.job
+    assert e.stage and e.rec.calibration_active, e.note.text
+    await wait(60)
+    e.rec._on_start_recording()
+    assert not e.rec._recorder.is_recording
+    e.slider.model.set_value(100)
+    original = e.expected
+    e.fields["a"].model.set_value(5.5)
+    e.number("a", e.fields["a"].model)
+    assert e.s.index == 100 and e.aligned() and e.expected != original
+    e.reset()
+    e.preview()
+    assert e.aligned()
+    with tempfile.TemporaryDirectory() as folder:
+        e.folder.model.set_value(folder)
+        e.edit(count=301, width=320, height_px=180)
+        e.store()
+        saved = e.expected
+        e.edit(height=1.0)
+        e.restore()
+        assert e.s.index == 0 and not e.s.playing
+        e.slider.model.set_value(100)
+        assert e.expected == saved and e.aligned()
+        e.play()
+        await wait(10)
+        e.pause()
+        assert e.s.index > 100
+        e.editor.focus()
+        e.export()
+        await wait(15)
+        e.cancel()
+        if e.job:
+            await e.job
+        assert not e.job and not list(Path(folder).glob("*.mp4")), e.status.text
+        e.edit(count=8)
+        e.export()
+        await e.job
+        assert e.output("mp4").is_file(), e.status.text
+    e.close()
+    await wait(10)
+    assert not e.rec.calibration_active and str(vp.camera_path) == "/BrowserCamera"
+    assert list(stage.GetSessionLayer().subLayerPaths) == layers
+    print(
+        "SMOKE: same frame, save/load, guard, cancel, export, cleanup PASS", flush=True
+    )
+    e.rec._rec_capture_video_model.set_value(False)
+    e.rec._on_start_recording()
+    await wait(50)
+    e.rec._on_stop_recording()
+    trajectory = e.rec._in_memory_trajectory
+    assert len(trajectory) > 1
+    e.rec._loaded_trajectory = {
+        "trajectory": trajectory,
+        "fps": 15,
+        "total_frames": len(trajectory),
+    }
+    e.rec._on_setup_replay()
+    await wait(5)
+    assert e.rec._baked_cam_path and str(vp.camera_path) == str(e.rec._baked_cam_path)
+    print("SMOKE: Recorder and replay PASS", len(trajectory), flush=True)
+
+
+async def run():
+    try:
+        await asyncio.wait_for(smoke(), 300)
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+        print("SMOKE FAILED", flush=True)
+        app.post_quit(1)
+    else:
+        print("ELLIPSE SMOKE PASS", flush=True)
+        app.post_quit()
+
+
+asyncio.ensure_future(run())

@@ -427,6 +427,8 @@ def _unload_stage() -> None:
         ctx = omni.usd.get_context()
         if hasattr(ctx, "new_stage"):
             ctx.new_stage()
+            gc.collect()
+            return
     except Exception:
         pass
     try:
@@ -498,6 +500,8 @@ class _State:
 # ── Extension ─────────────────────────────────────────────────────────────────
 
 class UsdzFolderBrowserExtension(omni.ext.IExt):
+    initialized_camera = None
+
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -997,6 +1001,14 @@ class UsdzFolderBrowserExtension(omni.ext.IExt):
                     scene_preset=p["preset"],
                 ):
                     cam_tag = "camera OK"
+                    if orient_ok:
+                        from pxr import UsdGeom
+                        stage = omni.usd.get_context().get_stage()
+                        camera = UsdGeom.Camera.Get(stage, "/BrowserCamera")
+                        type(self).initialized_camera = (
+                            omni.usd.get_context().get_stage_id(),
+                            camera.GetCamera()
+                        )
                 else:
                     cam_tag = "camera FAILED"
 

@@ -39,6 +39,8 @@ class SceneRecorderExtension(omni.ext.IExt):
         global _scene_recorder_ext_instance
         _scene_recorder_ext_instance = self
 
+        self.calibration_active = False
+        self.replay_export = None
         self._recorder: CameraRecorder = CameraRecorder(sample_fps=15.0)
         self._loaded_trajectory: Optional[Dict[str, Any]] = None
         self._baked_cam_path: Optional[str] = None
@@ -344,7 +346,15 @@ class SceneRecorderExtension(omni.ext.IExt):
     # Record callbacks
     # ------------------------------------------------------------------
 
+    def _camera_reserved(self) -> bool:
+        if self.calibration_active:
+            self._set_rec_status("Exit Ellipse Calibration first.")
+            self._set_replay_info("Exit Ellipse Calibration first.")
+        return self.calibration_active
+
     def _on_start_recording(self) -> None:
+        if self._camera_reserved():
+            return
         fps = max(1, min(120, self._rec_fps_model.get_value_as_int()))
         capture_video = self._rec_capture_video_model.get_value_as_bool()
         frames_dir = self._rec_frames_dir_model.get_value_as_string().strip()
@@ -477,6 +487,8 @@ class SceneRecorderExtension(omni.ext.IExt):
             omni.log.error(f"[scene_recorder] load_trajectory: {exc}")
 
     def _on_setup_replay(self) -> None:
+        if self._camera_reserved():
+            return
         if self._loaded_trajectory is None:
             self._set_replay_info("Load a trajectory JSON first.")
             return
@@ -532,6 +544,8 @@ class SceneRecorderExtension(omni.ext.IExt):
 
     def _on_export_replay_video(self) -> None:
         """Validate inputs then launch the async export pipeline."""
+        if self._camera_reserved():
+            return
         import asyncio
 
         if self._loaded_trajectory is None:
@@ -564,7 +578,7 @@ class SceneRecorderExtension(omni.ext.IExt):
         frames_dir = os.path.splitext(video_path)[0] + "_frames"
 
         self._set_replay_info(f"Exporting {total} frames @ {fps:.0f} fps…")
-        asyncio.ensure_future(
+        self.replay_export = asyncio.ensure_future(
             self._export_replay_video_async(fps, total, frames_dir, video_path)
         )
 

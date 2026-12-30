@@ -1,0 +1,14 @@
+[package]
+title = "Ellipse Calibration"
+version = "1.0.0"
+category = "Tools"
+
+[dependencies]
+"omni.ui.scene" = {}
+"omni.kit.widget.viewport" = {}
+"omni.kit.viewport.utility" = {}
+"scene_recorder" = {}
+"usdz_folder_browser" = {}
+
+[[python.module]]
+name = "nycu.ellipse_calibration.extension"

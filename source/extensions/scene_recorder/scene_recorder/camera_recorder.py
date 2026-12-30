@@ -260,7 +260,7 @@ def _read_camera_pose() -> Optional[Dict[str, Any]]:
             return None
 
         xformable = UsdGeom.Xformable(cam_prim)
-        time = Usd.TimeCode.Default()
+        time = getattr(api, "time", Usd.TimeCode.Default())
         mat: Gf.Matrix4d = xformable.ComputeLocalToWorldTransform(time)
 
         # Translation
