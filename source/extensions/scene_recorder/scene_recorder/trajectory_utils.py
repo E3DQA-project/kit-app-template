@@ -409,6 +409,7 @@ def assemble_video_from_frames(
         "ffmpeg", "-y",
         "-framerate", str(fps),
         "-i", input_pattern,
+        "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
         "-c:v", "libx264",
         "-pix_fmt", "yuv420p",
         "-crf", "18",

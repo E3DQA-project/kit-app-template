@@ -39,14 +39,18 @@ class CameraRecorder:
 
     def __init__(
         self,
-        sample_fps: float = 30.0,
+        sample_fps: float = 15.0,
         capture_video: bool = False,
         frames_dir: str = "",
+        max_frames: Optional[int] = 300,
     ) -> None:
         # Configurable by user
         self.sample_fps: float = max(1.0, sample_fps)
         self.capture_video: bool = capture_video
         self.frames_dir: str = frames_dir
+        self.max_frames: Optional[int] = (
+            max(1, int(max_frames)) if max_frames is not None else None
+        )
 
         # Internal states
         self._trajectory: List[Dict[str, Any]] = []
@@ -57,6 +61,7 @@ class CameraRecorder:
         self._on_frame_cb: Optional[Callable[[int], None]] = None
         self._recording: bool = False
         self._viewport_capture_enabled: bool = False
+        self.stop_reason: Optional[str] = None
 
     # ------------------------------------------------------------------
     # Public API
@@ -97,6 +102,7 @@ class CameraRecorder:
         self._frame_idx = 0
         self._on_frame_cb = on_frame_cb
         self._recording = True
+        self.stop_reason = None
 
         if self.capture_video:
             self._ensure_frames_dir()
@@ -114,17 +120,10 @@ class CameraRecorder:
             list of PNG paths written during recording (empty if
             *capture_video* was False).
         """
-        import omni.log
         if not self._recording:
-            omni.log.warn(f"[scene_rewcorder] Not recording")
-            omni.log.warn(f"[scene_recorder] Trajectory: {self._trajectory}")
-            omni.log.warn(f"[scene_recorder] Frame paths: {self._frame_paths}")
             return list(self._trajectory), list(self._frame_paths)
         self._recording = False
         self._unsubscribe_update()
-        omni.log.warn(f"[scene_recorder] Stopped recording")
-        omni.log.warn(f"[scene_recorder] Trajectory: {self._trajectory}")
-        omni.log.warn(f"[scene_recorder] Frame paths: {self._frame_paths}")
         return list(self._trajectory), list(self._frame_paths)
 
     def discard(self) -> None:
@@ -187,6 +186,11 @@ class CameraRecorder:
             self._queue_frame_capture(self._frame_idx)
 
         self._frame_idx += 1
+
+        if self.max_frames is not None and self._frame_idx >= self.max_frames:
+            self._recording = False
+            self.stop_reason = "frame_hard_cap"
+            self._unsubscribe_update()
 
         if self._on_frame_cb is not None:
             try:

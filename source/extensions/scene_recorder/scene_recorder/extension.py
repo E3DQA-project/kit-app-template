@@ -39,19 +39,21 @@ class SceneRecorderExtension(omni.ext.IExt):
         global _scene_recorder_ext_instance
         _scene_recorder_ext_instance = self
 
-        self._recorder: CameraRecorder = CameraRecorder(sample_fps=30.0)
+        self._recorder: CameraRecorder = CameraRecorder(sample_fps=15.0)
         self._loaded_trajectory: Optional[Dict[str, Any]] = None
         self._baked_cam_path: Optional[str] = None
         self._picker: Optional[Any] = None
 
         # In-memory state set after a recording session ends.
         self._in_memory_trajectory: List[Dict[str, Any]] = []
-        self._in_memory_fps: float = 30.0
+        self._in_memory_fps: float = 15.0
         self._in_memory_frame_paths: List[str] = []
 
         # --- UI models ---------------------------------------------------
-        self._rec_fps_model = ui.SimpleIntModel(30)
+        self._rec_fps_model = ui.SimpleIntModel(15)
         self._rec_capture_video_model = ui.SimpleBoolModel(True)
+        self._rec_hard_cap_model = ui.SimpleBoolModel(True)
+        self._rec_max_frames_model = ui.SimpleIntModel(300)
         self._rec_json_path_model = ui.SimpleStringModel(
             os.path.expanduser("~/trajectory_recording.json")
         )
@@ -103,7 +105,7 @@ class SceneRecorderExtension(omni.ext.IExt):
         self._baked_cam_path = None
         self._in_memory_trajectory = []
         self._in_memory_frame_paths = []
-        self._in_memory_fps = 30.0
+        self._in_memory_fps = 15.0
         self._set_rec_info("")
         self._set_replay_status("")
         self._set_replay_info("")
@@ -154,6 +156,18 @@ class SceneRecorderExtension(omni.ext.IExt):
                                 "Capture video simultaneously",
                                 tooltip="When checked, viewport frames are saved as PNGs during recording.",
                             )
+
+                        with ui.HStack(height=0, spacing=6):
+                            ui.CheckBox(
+                                self._rec_hard_cap_model,
+                                tooltip="Stop recording automatically after the configured number of pose frames.",
+                            )
+                            ui.Label("Frame hard cap", width=115)
+                            ui.IntField(
+                                self._rec_max_frames_model, width=70,
+                                tooltip="Maximum recorded pose frames when Frame hard cap is enabled.",
+                            )
+                            ui.Label("frames", tooltip="The cap is disabled when Frame hard cap is unchecked.")
 
                         # Frames temp dir (shown only when capture_video is on)
                         with ui.HStack(height=0, spacing=4):
@@ -334,11 +348,15 @@ class SceneRecorderExtension(omni.ext.IExt):
         fps = max(1, min(120, self._rec_fps_model.get_value_as_int()))
         capture_video = self._rec_capture_video_model.get_value_as_bool()
         frames_dir = self._rec_frames_dir_model.get_value_as_string().strip()
+        max_frames = None
+        if self._rec_hard_cap_model.get_value_as_bool():
+            max_frames = max(1, self._rec_max_frames_model.get_value_as_int())
 
         self._recorder = CameraRecorder(
             sample_fps=float(fps),
             capture_video=capture_video,
             frames_dir=frames_dir,
+            max_frames=max_frames,
         )
         self._recorder.start(on_frame_cb=self._on_record_frame)
         self._btn_start_rec.enabled = False
@@ -347,6 +365,8 @@ class SceneRecorderExtension(omni.ext.IExt):
         status = f"Recording @ {fps} fps"
         if capture_video:
             status += " + video frames"
+        if max_frames is not None:
+            status += f" (hard cap: {max_frames} frames)"
         self._set_rec_status(status + "…")
         self._set_rec_info("")
 
@@ -373,10 +393,16 @@ class SceneRecorderExtension(omni.ext.IExt):
         else:
             info_parts.append("Video capture was off — only JSON is available.")
 
-        self._set_rec_status(f"Stopped — {n} frames @ {fps:.0f} fps ({dur:.1f} s)")
+        stop_label = "Stopped"
+        if self._recorder.stop_reason == "frame_hard_cap":
+            stop_label += f" — frame hard cap reached ({n} frames)"
+        self._set_rec_status(f"{stop_label} — {n} frames @ {fps:.0f} fps ({dur:.1f} s)")
         self._set_rec_info("\n".join(info_parts))
 
     def _on_record_frame(self, frame_count: int) -> None:
+        if not self._recorder.is_recording:
+            self._on_stop_recording()
+            return
         self._set_rec_status(
             f"Recording… {frame_count} frames"
         )
