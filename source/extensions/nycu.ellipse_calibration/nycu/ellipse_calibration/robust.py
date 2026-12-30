@@ -3,7 +3,8 @@
 import math
 from collections import Counter
 
-from .model import check, fit_walk
+from .model import check
+from .shapes import fit_shape
 
 
 def _weighted_positions(tracks):
@@ -31,7 +32,7 @@ def _central(weights, distance, target):
     return result
 
 
-def fit_robust(tracks, orbit, percent=95):
+def fit_robust(tracks, orbit, percent=95, mode="Ellipse"):
     """Approximate a trimmed covariance ellipse, then reuse the full-fit margin."""
     check(90 <= percent <= 99, "Choose 90 to 99 percent.")
     w = _weighted_positions(tracks)
@@ -68,12 +69,16 @@ def fit_robust(tracks, orbit, percent=95):
         if set(new) == set(active):
             break
         active = new
-    fitted = fit_walk(active, orbit)
+    fitted = fit_shape(active, orbit, mode)
     angle = math.radians(fitted.heading)
     c, s = math.cos(angle), math.sin(angle)
 
     def inside(p):
         x, y = p[0] - fitted.cx, p[1] - fitted.cy
-        return math.hypot((x * c + y * s) / fitted.a, (-x * s + y * c) / fitted.b) <= 1
+        return (
+            abs((x * c + y * s) / fitted.a) ** fitted.n
+            + abs((-x * s + y * c) / fitted.b) ** fitted.n
+            <= 1
+        )
 
     return fitted, math.fsum(weight for p, weight in w.items() if inside(p))

@@ -27,9 +27,10 @@ from omni import ui
 from omni.kit.widget.viewport import ViewportWidget
 from pxr import Gf, Sdf, Usd, UsdGeom
 
+from .model import Frame, Session, WalkTrail, check, dot, load, payload, save
 from .mos import read_tracks
 from .robust import fit_robust
-from .model import Frame, Session, WalkTrail, check, dot, fit_walk, load, payload, save
+from .shapes import MODES, fit_shape
 
 ORANGE = 0xFF3685FF
 TEAL = 0xFFCFED42
@@ -234,6 +235,7 @@ class EllipseCalibration(omni.ext.IExt):
             self.s = Session()
             self.playback_trail = WalkTrail()
             self.walk = WalkTrail()
+            self.shape_mode = "Ellipse"
             self.before_fit = None
             self.aerial = True
             initial_xy = self.frame.plane(self.scene["initial"]["position"])
@@ -320,10 +322,31 @@ class EllipseCalibration(omni.ext.IExt):
         self.fields = {}
         with self.editor.frame:  # noqa: SIM117 - mirror the Kit widget hierarchy
             with ui.VStack(spacing=5):
-                ui.Label(
-                    f"{self.path.parent.name}   /   Stage {self.scene['stage_up']}   /   Up {self.axis}   /   U +X   V {self.frame.v}   /   scene units",
-                    height=22,
-                )
+                with ui.HStack(height=22, spacing=4):
+                    ui.Label(
+                        f"{self.path.parent.name}  /  Up {self.axis}",
+                        width=145,
+                        tooltip=f"Stage {self.scene['stage_up']}  /  U +X  V {self.frame.v}  /  scene units",
+                    )
+                    for mode in MODES:
+                        ui.Button(
+                            mode,
+                            width=103 if mode == "Superellipse" else 72,
+                            clicked_fn=lambda m=mode: self.select_shape(m),
+                        )
+                    ui.Label("n", width=14)
+                    self.exponent = ui.FloatSlider(
+                        min=1.0,
+                        max=8.0,
+                        precision=2,
+                        width=141,
+                        tooltip="Drag to set n manually. 1 = diamond, 2 = ellipse, 8 = rounded box.",
+                    )
+                    self.exponent.model.add_value_changed_fn(self.change_n)
+                    self.shape_note = ui.Label(
+                        "",
+                        tooltip="Selected fit mode and current area in square scene units",
+                    )
                 with ui.HStack(height=484, spacing=10):
                     with ui.ZStack(width=484, height=484):
                         self.widget = ViewportWidget(
@@ -474,12 +497,13 @@ class EllipseCalibration(omni.ext.IExt):
         handles = self.handles()
         self.overlay.scene.clear()
         with self.overlay.scene:
-            curve = [point(o.xy(i * o.count / 128)) for i in range(129)]
+            outline = replace(o, phase=0)
+            curve = [point(outline.xy(i * o.count / 256)) for i in range(257)]
             sc.Curve(
                 curve,
                 curve_type=sc.Curve.CurveType.LINEAR,
-                colors=[TEAL] * 129,
-                thicknesses=[2.5] * 129,
+                colors=[TEAL] * len(curve),
+                thicknesses=[2.5] * len(curve),
             )
             for key in ("a", "b", "turn"):
                 sc.Line(
@@ -751,36 +775,66 @@ class EllipseCalibration(omni.ext.IExt):
             groups=[(0, [xy for _, xy in self.walk.points])] if robust else None,
         )
 
+    def select_shape(self, mode):
+        if self.job:
+            return
+        self.shape_mode = mode
+        if mode == "Auto":
+            self.sync()
+            self.status.text = (
+                "Auto selected. Fit or Robust fit will choose n by enclosing area."
+            )
+        else:
+            self.edit(
+                n=2.0
+                if mode == "Ellipse"
+                else (4.0 if self.s.orbit.n == 2 else self.s.orbit.n)
+            )
+            self.status.text = f"{mode} selected. Fit to recompute the bounds."
+
+    def change_n(self, model):
+        if not self.syncing and not self.job:
+            self.shape_mode = "Superellipse"
+            self.edit(n=round(model.as_float, 2))
+            self.status.text = (
+                "Manual n. Fit again to resize around the selected tracks."
+            )
+
     def apply_fit(self, points, source, manual=False, groups=None):
         if self.job:
             return
         try:
             if groups is None:
-                fitted = fit_walk(points, self.s.orbit)
+                fitted = fit_shape(points, self.s.orbit, self.shape_mode)
                 message = f"Fitted {source} + 3% margin. Drag mint handles to resize or pink to rotate."
             else:
                 percent = self.keep.model.as_int
-                fitted, coverage = fit_robust(groups, self.s.orbit, percent)
+                fitted, coverage = fit_robust(
+                    groups, self.s.orbit, percent, self.shape_mode
+                )
                 message = f"Robust {percent}%  /  {source}  /  {coverage:.1%} weighted coverage after margin."
         except ValueError as exc:
             self.status.text = str(exc)
             return
+        self.before_mode = self.shape_mode
         self.before_fit = {
-            key: getattr(self.s.orbit, key) for key in ("cx", "cy", "a", "b", "heading")
+            key: getattr(self.s.orbit, key)
+            for key in ("cx", "cy", "a", "b", "heading", "n")
         }
         self.edit(**{key: getattr(fitted, key) for key in self.before_fit})
         self.fit()
         if manual:
             self.show_trail.set_value(True)
-        self.status.text = message
+        self.status.text = f"{self.shape_mode} n={fitted.n:g}  /  {message}"
 
     def undo_fit(self):
         if self.job or not self.before_fit:
             return
+        self.shape_mode = self.before_mode
         self.edit(**self.before_fit)
         self.before_fit = None
         self.fit()
-        self.status.text = "Restored the previous ellipse."
+        self.status.text = "Restored the previous shape."
 
     def fit(self):
         if self.job:
@@ -845,6 +899,8 @@ class EllipseCalibration(omni.ext.IExt):
         self.syncing = True
         try:
             o = self.s.orbit
+            self.exponent.model.set_value(float(o.n))
+            self.shape_note.text = f"{self.shape_mode}   /   Area {o.area:.2f}"
             for key, field in self.fields.items():
                 field.model.set_value(getattr(o, key))
             self.slider.max = o.count - 1
@@ -987,11 +1043,12 @@ class EllipseCalibration(omni.ext.IExt):
         for key, value in self.scene.items():
             check(live[key] == value, "Scene changed: " + key)
 
-    def output(self, suffix):
+    def output(self, suffix, version=None):
+        version = version or (1 if self.s.orbit.n == 2 else 2)
         folder = self.folder.model.as_string.strip()
         check(folder, "Choose an output directory")
         return Path(folder).expanduser() / (
-            self.path.stem + ".ellipse-calibration.v1." + suffix
+            self.path.stem + f".ellipse-calibration.v{version}." + suffix
         )
 
     def store(self):
@@ -1015,7 +1072,10 @@ class EllipseCalibration(omni.ext.IExt):
         self.pause()
         try:
             self.verify_scene()
-            orbit = load(self.output("json"), self.scene, rebind)
+            path = self.output("json")
+            if not path.exists():
+                path = self.output("json", 2 if self.s.orbit.n == 2 else 1)
+            orbit = load(path, self.scene, rebind)
         except Exception as exc:  # noqa: BLE001 - report Kit errors at the UI boundary
             self.blocked = True
             self.status.text = "Play and export blocked. " + str(exc)
@@ -1023,11 +1083,12 @@ class EllipseCalibration(omni.ext.IExt):
         self.pending = None
         self.blocked = False
         self.before_fit = None
+        self.shape_mode = "Ellipse" if orbit.n == 2 else "Superellipse"
         self.s.orbit = orbit
         self.s.index = 0
         self.render()
         self.fit()
-        self.status.text = "Loaded • paused at frame 0"
+        self.status.text = f"Loaded {path.name} • paused at frame 0"
 
     def export(self):
         if self.job or self.blocked:

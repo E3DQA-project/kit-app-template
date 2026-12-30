@@ -78,6 +78,17 @@ class Orbit:
     height_px: int = 540
     near: float = 0.001
     far: float = 10000.0
+    n: float = 2.0
+
+    @property
+    def area(self):
+        return (
+            4
+            * self.a
+            * self.b
+            * math.gamma(1 + 1 / self.n) ** 2
+            / math.gamma(1 + 2 / self.n)
+        )
 
     def canonical(self):
         for key, val in asdict(self).items():
@@ -101,6 +112,7 @@ class Orbit:
         )
         check(0 < self.near < self.far and 1 <= self.fov <= 175, "Invalid optics")
         check(min(self.a, self.b) >= 1e-6, "Semi-axes must be positive")
+        check(1 <= self.n <= 8, "Use n from 1 to 8")
         swap = self.a < self.b
         angle = self.heading + (90 if swap else 0)
         heading = angle % 180
@@ -115,7 +127,12 @@ class Orbit:
     def xy(self, index):
         t = math.radians(self.phase + self.direction * 360 * index / self.count)
         r = math.radians(self.heading)
-        x, y = self.a * math.cos(t), self.b * math.sin(t)
+        u, v = math.cos(t), math.sin(t)
+        # Radial intersection in normalized coordinates keeps axis crossings smooth.
+        scale = (
+            1 if self.n == 2 else (abs(u) ** self.n + abs(v) ** self.n) ** (-1 / self.n)
+        )
+        x, y = self.a * u * scale, self.b * v * scale
         return self.cx + x * math.cos(r) - y * math.sin(r), self.cy + x * math.sin(
             r
         ) + y * math.cos(r)
@@ -139,15 +156,18 @@ class Session:
 
 
 def payload(orbit, scene):
+    settings = asdict(orbit.canonical())
+    if settings["n"] == 2:
+        del settings["n"]
     return {
-        "schema": 1,
-        "sampler": "ellipse_orbit_v1",
+        "schema": 2 if "n" in settings else 1,
+        "sampler": "superellipse_orbit_v2" if "n" in settings else "ellipse_orbit_v1",
         "gaze": "inward_gaze_v1",
         "adapter": "usd_v1",
         "sampling": "phase + direction * 360 * i / count",
         "fit": "horizontal",
         "scene": scene,
-        "orbit": asdict(orbit.canonical()),
+        "orbit": settings,
     }
 
 
@@ -294,5 +314,5 @@ def fit_walk(points, orbit):
         for x, y in hull
     )
     return replace(
-        orbit, cx=cx, cy=cy, a=a * scale, b=b * scale, heading=heading
+        orbit, n=2.0, cx=cx, cy=cy, a=a * scale, b=b * scale, heading=heading
     ).canonical()

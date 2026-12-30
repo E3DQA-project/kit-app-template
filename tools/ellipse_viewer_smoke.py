@@ -165,6 +165,29 @@ async def smoke():
         e.undo_fit()
         assert e.s.orbit == previous
         print("SMOKE: robust MOS fit, view height, edit and undo PASS", flush=True)
+        previous_index = e.s.index
+        e.select_shape("Superellipse")
+        e.exponent.model.set_value(3.5)
+        e.fit_mos(True)
+        assert e.s.orbit.n == 3.5 and e.s.orbit.a < 1.2
+        e.folder.model.set_value(folder)
+        e.store()
+        assert e.output("json").exists()
+        e.select_shape("Ellipse")
+        e.restore()
+        assert e.s.orbit.n == 3.5 and e.shape_mode == "Superellipse"
+        e.select_shape("Auto")
+        e.fit_mos(True)
+        assert "Auto" in e.status.text and e.s.orbit.a < 1.2
+        e.undo_fit()
+        assert e.s.orbit.n == 3.5
+        e.select_shape("Ellipse")
+        print(
+            "SMOKE: superellipse slider, robust Auto, save/load and undo PASS",
+            flush=True,
+        )
+        e.edit(**vars(previous))
+        e.slider.model.set_value(previous_index)
         e.clear_mos()
         assert not e.mos_tracks
         e.mos_window.visible = False
