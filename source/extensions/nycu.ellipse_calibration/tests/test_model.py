@@ -10,6 +10,7 @@ from nycu.ellipse_calibration.model import (
     Orbit,
     Session,
     dot,
+    fit_walk,
     load,
     payload,
     save,
@@ -148,3 +149,45 @@ class WalkTrailTests(unittest.TestCase):
         for i in range(12):
             trail.visit(frame.plane((i, 2 * i, 3)), 0.01)
         self.assertEqual(list(trail.strokes()), [[(i, -3) for i in range(8, 12)]])
+
+
+class WalkFitTests(unittest.TestCase):
+    def test_rotated_ellipse_and_settings(self):
+        target = Orbit(cx=2.5, cy=-7, a=6, b=2, heading=137, count=80)
+        settings = Orbit(height=3, phase=47, direction=-1, fps=24, count=512)
+        fitted = fit_walk([target.xy(i) for i in range(80)], settings)
+        for key in ("cx", "cy", "heading"):
+            self.assertAlmostEqual(getattr(fitted, key), getattr(target, key))
+        self.assertAlmostEqual(fitted.a, 6 * 1.03)
+        self.assertAlmostEqual(fitted.b, 2 * 1.03)
+        self.assertEqual(
+            replace(fitted, cx=0.0, cy=0.0, heading=0.0, a=4.0, b=3.0), settings
+        )
+
+    def test_bent_walk_contains_all_samples_and_ignores_revisits(self):
+        path = [(i / 20, math.sin(i / 13) + 0.03 * i) for i in range(200)]
+        fit = fit_walk(path, Orbit())
+        self.assertEqual(fit, fit_walk(path + path[30:120] * 8, Orbit()))
+        angle = math.radians(fit.heading)
+        c, s = math.cos(angle), math.sin(angle)
+        for x, y in path:
+            u, v = x - fit.cx, y - fit.cy
+            self.assertLessEqual(
+                math.hypot((c * u + s * v) / fit.a, (c * v - s * u) / fit.b),
+                1 / 1.03 + 1e-8,
+            )
+
+    def test_reject_degenerate(self):
+        for path in (
+            [],
+            [(0, 0)] * 9,
+            [(0, 0), (1, 1), (2, 2)],
+            [(0, 0), (1, 1), (float("nan"), 2)],
+        ):
+            with self.assertRaises(ValueError):
+                fit_walk(path, Orbit())
+
+    def test_circle_retains_heading(self):
+        self.assertEqual(
+            fit_walk([(1, 0), (0, 1), (-1, 0), (0, -1)], Orbit(heading=78)).heading, 78
+        )

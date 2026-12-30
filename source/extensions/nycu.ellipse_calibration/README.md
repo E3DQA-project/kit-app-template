@@ -19,7 +19,7 @@ KIT_RELEASE=/mnt/gen5_SSD/pierce/kit-app-template/_build/linux-x86_64/release ./
 
 1. 在 E3DQA Scene Browser 指定含自包含 USDZ 的資料夾，Scan 後按 Load，等候 camera OK。示範使用 Matrix-3D_openusd/matrix3d_output_full/batch/photorealistic/index_0534 與其 geom_optim/output/cameras.json。首次啟動可能編譯 shader 數分鐘。
 2. 關閉擋住畫面的浮動工具，保留原 Viewport。從 Window → Ellipse Calibration 開啟面板。確認世界上方向後按對應按鈕。示範選 -Y，U 為 +X，V 為 +Z。stage metadata 的 Y 軸標記不能決定正負方向。只使用 scene units。
-3. 將編輯窗放在原視窗旁。空拍俯視只在環繞高度的平面等比例，其他高度有透視誤差。Switch view 可切正投影，實測此 RTX 組合可能只顯示黑底和標記。Fit 置中縮放，Zoom out 擴大視野。
+3. 將編輯窗放在原視窗旁。空拍俯視只在環繞高度的平面等比例，其他高度有透視誤差。Switch view 可切正投影，實測此 RTX 組合可能只顯示黑底和標記。Reframe 置中縮放，Zoom out 擴大視野。
 4. 拖曳青色中心與半軸、粉色旋轉點，或編輯數值並按 Enter。藍色是初始相機，金色是首幀，白色是目前相機。初始值為可調範例。Heading 與 Phase 皆以度表示，正向由 U 轉往 V，Direction 填 1 或 -1。交換軸會補償 Phase。等角採樣，沒有固定線速度或進場段。
 5. Play、Pause 或拖動時間軸。手動導航後按 Preview 回到同一幀。Initial 查看載景相機。預設 15 fps、300 幀，末幀時間 19.933 秒，影片長 20 秒。
 6. 指定 Output folder，Save 寫入獨立的場景名稱加 .ellipse-calibration.v1.json。再次按 Save 確認覆蓋。Load 從第 0 幀暫停。僅檔案改址時可用 Rebind。匹配失敗後重新載入正確設定，或退出重開。Export 寫同名 .mp4，現有影片不覆蓋。Cancel 中止，Exit 回復原相機並解除 Recorder 鎖定。輸出前留足暫存逐幀 PNG 的空間。
@@ -45,6 +45,15 @@ export ELLIPSE_SMOKE_USDZ=/mnt/gen5_SSD/pierce/E3DQA_dataset/Matrix-3D_openusd/m
 
 ## 走訪軌跡
 
-在左側觀察視窗按住滑鼠右鍵搭配 WASD 移動。右側橘線記錄手動走訪與播放走過的路，白點與短線標示目前相機的水平位置及朝向。青色橢圓仍是可編輯的探索界。切到 Initial、Preview、拖動時間軸或修改橢圓時，軌跡會分段，避免將跳轉誤畫成移動。軌跡以世界水平面投影，垂直升降不增加水平路程。
+在左側觀察視窗按住滑鼠右鍵搭配 WASD 移動。右側橘線記錄手動走訪，淺橘線記錄播放走過的路，白點與短線標示目前相機的水平位置及朝向。青色橢圓仍是可編輯的探索界。切到 Initial、Preview、拖動時間軸或修改橢圓時，軌跡會分段，避免將跳轉誤畫成移動。軌跡以世界水平面投影，垂直升降不增加水平路程。
 
-取消勾選 Walk trail 只隱藏軌跡，Clear trail 清除歷史。保留最近 2048 個取樣點，關閉模式或切換場景後重置。軌跡只顯示於編輯窗，不寫入校準 JSON 或匯出的相機影片。
+取消勾選 Walk trail 只隱藏軌跡，Clear trail 清除歷史。兩種軌跡各保留最近 2048 個取樣點，關閉模式或切換場景後重置。軌跡只顯示於編輯窗，不寫入校準 JSON 或匯出的相機影片。
+
+## 由走訪範圍擬合橢圓
+
+開啟校準後，左側顯示載景時修正過的初始相機。右側白點在藍點中央，金色標記仍代表環繞首幀。此時時間軸的 0 代表待預覽的影格。按 Preview 或 Play 才會切換到路線預覽，按 Initial 可回到藍點。Load 仍會依設定檔回到暫停的路線第 0 幀。
+
+1. 從初始位置自由走訪，探索想涵蓋的區域。可轉彎、返回或交叉，不必沿邊界走完一圈。要重新採樣時按 Clear trail。
+2. 按 Fit walk，用當前場景最近 2048 個手動水平取樣點的凸包近似求最小面積包圍橢圓，補足涵蓋所有點所需的尺度後，半軸再放大 3%。不採用播放、跳轉或匯出路徑。過窄或共線會提示再轉彎，接近圓形則保留原角度。
+3. 工具保留相機高度、Phase、方向、時間軸和輸出設定，暫停並預覽擬合後路徑。可拖動中心、半軸及旋轉點，或輸入數字微調。Undo fit 可還原上次擬合前的中心、半軸和角度。按 Save 儲存最終橢圓。
+4. 擬合會納入離群位置。若誤走太遠，可清除重走或手動縮小。這是走訪範圍的近似，未判斷障礙物或可通行性。

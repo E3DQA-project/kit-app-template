@@ -48,6 +48,15 @@ async def smoke():
     await e.job
     assert e.stage and e.rec.calibration_active, e.note.text
     await wait(60)
+    assert e.manual and not e.s.playing and not e.walk.points
+    assert e.marker[0] == e.frame.plane(e.scene["initial"]["position"])
+    assert Gf.IsClose(
+        e.cam.ComputeLocalToWorldTransform(vp.time), e.initial.transform, 1e-6
+    )
+    assert e.vp.camera_path == e.cam.GetPath()
+    print("SMOKE: initial camera and white/blue marker overlap PASS", flush=True)
+    e.preview()
+    assert e.aligned() and not e.walk.points
     e.rec._on_start_recording()
     assert not e.rec._recorder.is_recording
     e.slider.model.set_value(100)
@@ -55,22 +64,31 @@ async def smoke():
     e.fields["a"].model.set_value(5.5)
     e.number("a", e.fields["a"].model)
     assert e.s.index == 100 and e.aligned() and e.expected != original
-    assert not e.trail.points
-    for offset in (1, 2):
+    assert not e.walk.points
+    for offset in (1, 2, 3):
         with Usd.EditContext(stage, e.layer):
             moved = Gf.Matrix4d(e.expected)
             moved.SetTranslateOnly(
-                e.expected.ExtractTranslation() + Gf.Vec3d(offset, 0, 0)
+                e.expected.ExtractTranslation() + Gf.Vec3d(offset, 0, offset % 2)
             )
             e.op.Set(moved)
         await wait(3)
         assert e.manual and e.marker[0] == e.frame.plane(moved.ExtractTranslation())
-    assert len(e.trail.points) == 3
+    assert len(e.walk.points) == 4
+    previous = e.s.orbit
+    e.fit_walk()
+    assert e.s.index == 100 and e.s.orbit != previous and e.aligned()
+    fitted = e.s.orbit
+    e.edit(a=fitted.a * 1.2)
+    assert e.s.orbit.a > fitted.a and e.aligned()
+    e.undo_fit()
+    assert e.s.orbit == previous
     e.reset()
+    assert e.marker[0] == e.frame.plane(e.scene["initial"]["position"])
     e.preview()
-    assert len(e.trail.points) == 3
+    assert len(e.walk.points) == 4
     e.clear_trail()
-    assert not e.trail.points
+    assert not e.walk.points
     assert e.aligned()
     with tempfile.TemporaryDirectory() as folder:
         e.folder.model.set_value(folder)
@@ -85,8 +103,15 @@ async def smoke():
         e.play()
         await wait(10)
         e.pause()
-        assert e.s.index > 100 and e.trail.points
-        visited = list(e.trail.points)
+        assert e.s.index > 100 and e.playback_trail.points and not e.walk.points
+        original_orbit = e.s.orbit
+        e.fit_walk()
+        assert e.s.orbit == original_orbit and "turn" in e.status.text
+        print(
+            "SMOKE: manual fit, same frame, adjustment, undo, initial marker and playback exclusion PASS",
+            flush=True,
+        )
+        visited = list(e.playback_trail.points)
         e.editor.focus()
         e.export()
         await wait(15)
@@ -98,7 +123,7 @@ async def smoke():
         e.export()
         await e.job
         assert e.output("mp4").is_file(), e.status.text
-        assert list(e.trail.points) == visited
+        assert list(e.playback_trail.points) == visited and not e.walk.points
         print(
             "SMOKE: trail, manual marker, playback, jumps and export isolation PASS",
             flush=True,

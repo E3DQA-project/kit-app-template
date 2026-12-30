@@ -27,7 +27,7 @@ from omni import ui
 from omni.kit.widget.viewport import ViewportWidget
 from pxr import Gf, Sdf, Usd, UsdGeom
 
-from .model import Frame, Session, WalkTrail, check, dot, load, payload, save
+from .model import Frame, Session, WalkTrail, check, dot, fit_walk, load, payload, save
 
 ORANGE = 0xFF3685FF
 TEAL = 0xFFCFED42
@@ -228,9 +228,12 @@ class EllipseCalibration(omni.ext.IExt):
                 self.op = self.cam.AddTransformOp()
                 self.top_op = self.top.AddTransformOp()
             self.s = Session()
-            self.trail = WalkTrail()
+            self.playback_trail = WalkTrail()
+            self.walk = WalkTrail()
+            self.before_fit = None
             self.aerial = True
-            self.span = 16.0
+            initial_xy = self.frame.plane(self.scene["initial"]["position"])
+            self.span = max(16.0, 2.3 * max(map(abs, initial_xy)))
             self.anchor = (0.0, 0.0)
             self.drag = None
             self.syncing = False
@@ -240,7 +243,11 @@ class EllipseCalibration(omni.ext.IExt):
             self.build()
             self.launcher.visible = False
             self.note.text = "Camera initialized."
-            self.render()
+            self.vp.fill_frame = False
+            self.vp.resolution_scale = 1.0
+            self.update_top()
+            self.sync()
+            self.show_initial()
             self.subscription = (
                 omni.kit.app.get_app()
                 .get_update_event_stream()
@@ -351,14 +358,21 @@ class EllipseCalibration(omni.ext.IExt):
                                 )
                                 self.fields[key] = field
                         with ui.HStack(height=26):
-                            ui.Button("Fit", clicked_fn=self.fit)
+                            ui.Button("Reframe", clicked_fn=self.fit)
                             ui.Button("Zoom out", clicked_fn=self.zoom)
                             ui.Button("Switch view", clicked_fn=self.switch_view)
-                        ui.Label(
-                            "Drag mint handles to move or resize.\nDrag pink to rotate.",
-                            height=42,
-                            word_wrap=True,
-                        )
+                        with ui.HStack(height=34, spacing=4):
+                            ui.Button(
+                                "Fit walk",
+                                clicked_fn=self.fit_walk,
+                                tooltip="Enclose manual walking samples only. Then drag the mint and pink handles.",
+                                style={"Button": {"background_color": 0xFF236A93}},
+                            )
+                            ui.Button(
+                                "Undo fit",
+                                clicked_fn=self.undo_fit,
+                                tooltip="Restore the ellipse from before the last fit.",
+                            )
                         with ui.HStack(height=20):
                             for label, color in [
                                 ("Initial", BLUE),
@@ -443,19 +457,23 @@ class EllipseCalibration(omni.ext.IExt):
                     thickness=1.5,
                 )
             if self.show_trail.as_bool:
-                for stroke in self.trail.strokes():
-                    positions = [point(p) for p in stroke]
-                    for color, width in ((0xCC151515, 6), (ORANGE, 3.5)):
-                        sc.Curve(
-                            positions,
-                            curve_type=sc.Curve.CurveType.LINEAR,
-                            colors=[color] * len(stroke),
-                            thicknesses=[width] * len(stroke),
-                        )
+                for trail, tint in (
+                    (self.playback_trail, 0xFF95C0FF),
+                    (self.walk, ORANGE),
+                ):
+                    for stroke in trail.strokes():
+                        positions = [point(p) for p in stroke]
+                        for color, width in ((0xCC151515, 6), (tint, 3.5)):
+                            sc.Curve(
+                                positions,
+                                curve_type=sc.Curve.CurveType.LINEAR,
+                                colors=[color] * len(stroke),
+                                thicknesses=[width] * len(stroke),
+                            )
             for key, xy in handles.items():
                 mark(xy, 0xFF262222, 18)
                 mark(xy, PINK if key == "turn" else TEAL, 13)
-            mark(self.frame.plane(self.scene["initial"]["position"]), BLUE, 15)
+            mark(self.frame.plane(self.scene["initial"]["position"]), BLUE, 21)
             mark(o.xy(0), GOLD, 17)
             xy, forward = self.marker
             mark(xy, 0xFF151515, 13)
@@ -468,20 +486,26 @@ class EllipseCalibration(omni.ext.IExt):
             )
 
     def clear_trail(self):
-        self.trail.points.clear()
-        self.trail.jump(self.marker[0])
+        self.walk.points.clear()
+        self.walk.jump(self.marker[0])
+        self.playback_trail.points.clear()
+        self.playback_trail.jump(self.marker[0])
         self.draw()
 
     def track(self, transform, *, jump=False):
         xy = self.frame.plane(transform.ExtractTranslation())
         look = -transform.GetRow3(2)
         marker = (xy, (dot(look, self.frame.u), dot(look, self.frame.v)))
-        if jump:
-            self.trail.jump(xy)
-        else:
-            self.trail.visit(xy, self.span / 968)
-            if marker == self.marker:
-                return
+        for trail, active in (
+            (self.walk, self.manual),
+            (self.playback_trail, self.s.playing),
+        ):
+            if jump or not active:
+                trail.jump(xy)
+            else:
+                trail.visit(xy, self.span / 968)
+        if not jump and marker == self.marker:
+            return
         self.marker = marker
         self.draw()
 
@@ -548,6 +572,30 @@ class EllipseCalibration(omni.ext.IExt):
             self.status.text = str(exc)
             self.sync()
 
+    def fit_walk(self):
+        if self.job:
+            return
+        try:
+            fitted = fit_walk((xy for _, xy in self.walk.points), self.s.orbit)
+        except ValueError as exc:
+            self.status.text = str(exc)
+            return
+        self.before_fit = {
+            key: getattr(self.s.orbit, key) for key in ("cx", "cy", "a", "b", "heading")
+        }
+        self.edit(**{key: getattr(fitted, key) for key in self.before_fit})
+        self.fit()
+        self.show_trail.set_value(True)
+        self.status.text = f"Fitted {len(self.walk.points)} manual points + 3% margin. Drag mint handles to resize or pink to rotate."
+
+    def undo_fit(self):
+        if self.job or not self.before_fit:
+            return
+        self.edit(**self.before_fit)
+        self.before_fit = None
+        self.fit()
+        self.status.text = "Restored the previous ellipse."
+
     def fit(self):
         if self.job:
             return
@@ -586,7 +634,7 @@ class EllipseCalibration(omni.ext.IExt):
             # Distance = 2 * span. A focal/aperture ratio of 2 makes one
             # texture width exactly span units on the orbit plane.
             self.projection.text = (
-                "AERIAL   /   Perspective • true scale only at orbit height"
+                "AERIAL   /   Perspective - true scale only at orbit height"
                 if self.aerial
                 else "ORTHOGRAPHIC   /   RTX may not display Gaussian splats"
             )
@@ -612,6 +660,8 @@ class EllipseCalibration(omni.ext.IExt):
 
     def render(self):
         o = self.s.orbit
+        if self.manual:
+            self.status.text = "Orbit preview. Initial returns to the blue marker."
         self.manual = False
         self.tracked_path = self.cam.GetPath()
         self.vp.fill_frame = False
@@ -651,31 +701,32 @@ class EllipseCalibration(omni.ext.IExt):
 
     def reset(self):
         if not self.job:
-            self.pause()
-            self.manual = True
-            self.tracked_path = self.cam.GetPath()
-            self.vp.camera_path = self.cam.GetPath()
-            with Usd.EditContext(self.stage, self.layer):
-                self.op.Set(self.initial.transform)
-                self.cam.GetHorizontalApertureAttr().Set(
-                    self.initial.horizontalAperture
-                )
-                self.cam.GetVerticalApertureAttr().Set(self.initial.verticalAperture)
-                self.cam.GetFocalLengthAttr().Set(self.initial.focalLength)
-                self.cam.GetClippingRangeAttr().Set(
-                    Gf.Vec2f(
-                        self.initial.clippingRange.min, self.initial.clippingRange.max
-                    )
-                )
-            self.track(self.initial.transform, jump=True)
-            self.vp.resolution = (
-                self.s.orbit.width,
-                round(
-                    self.s.orbit.width
-                    * self.initial.verticalAperture
-                    / self.initial.horizontalAperture
-                ),
+            self.show_initial()
+
+    def show_initial(self):
+        """Seed manual walking at the corrected camera without visiting orbit frame 0."""
+        self.status.text = "Initial camera. Walk freely, then choose Fit walk. Preview jumps to the selected orbit frame."
+        self.pause()
+        self.manual = True
+        self.tracked_path = self.cam.GetPath()
+        self.vp.camera_path = self.cam.GetPath()
+        with Usd.EditContext(self.stage, self.layer):
+            self.op.Set(self.initial.transform)
+            self.cam.GetHorizontalApertureAttr().Set(self.initial.horizontalAperture)
+            self.cam.GetVerticalApertureAttr().Set(self.initial.verticalAperture)
+            self.cam.GetFocalLengthAttr().Set(self.initial.focalLength)
+            self.cam.GetClippingRangeAttr().Set(
+                Gf.Vec2f(self.initial.clippingRange.min, self.initial.clippingRange.max)
             )
+        self.track(self.initial.transform, jump=True)
+        self.vp.resolution = (
+            self.s.orbit.width,
+            round(
+                self.s.orbit.width
+                * self.initial.verticalAperture
+                / self.initial.horizontalAperture
+            ),
+        )
 
     def play(self):
         if self.job or self.blocked:
@@ -776,6 +827,7 @@ class EllipseCalibration(omni.ext.IExt):
             return
         self.pending = None
         self.blocked = False
+        self.before_fit = None
         self.s.orbit = orbit
         self.s.index = 0
         self.render()

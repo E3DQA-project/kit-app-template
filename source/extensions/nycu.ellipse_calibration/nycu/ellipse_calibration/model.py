@@ -221,3 +221,78 @@ class WalkTrail:
             line.append(xy)
         if len(line) > 1:
             yield line
+
+
+def _hull(points):
+    """Ignore sampling density and repeated visits to the interior."""
+
+    def chain(ordered):
+        result = []
+        for p in ordered:
+            while len(result) >= 2:
+                x, y = sub(result[-1], result[-2])
+                u, v = sub(p, result[-2])
+                if x * v - y * u > 0:
+                    break
+                result.pop()
+            result.append(p)
+        return result[:-1]
+
+    points = sorted(set(points))
+    return chain(points) + chain(reversed(points))
+
+
+def fit_walk(points, orbit):
+    """Approximate the minimum-area enclosing ellipse, then ensure coverage."""
+    points = list(points)
+    check(
+        all(math.isfinite(x) and math.isfinite(y) for x, y in points),
+        "Invalid walk coordinates",
+    )
+    hull = _hull(points)
+    check(len(hull) >= 3, "Walk farther and turn a corner before fitting.")
+    n = len(hull)
+    cx = math.fsum(x for x, _ in hull) / n
+    cy = math.fsum(y for _, y in hull) / n
+    xx = math.fsum((x - cx) ** 2 for x, _ in hull) / n
+    yy = math.fsum((y - cy) ** 2 for _, y in hull) / n
+    xy = math.fsum((x - cx) * (y - cy) for x, y in hull) / n
+
+    # Khachiyan update in two dimensions. Update the weighted covariance
+    # directly, avoiding a matrix dependency in the standalone tests.
+    for _ in range(256):
+        det = xx * yy - xy * xy
+        check(det > 1e-10 * (xx + yy) ** 2, "Walk a wider turn before fitting.")
+        farthest = 0.0
+        for x, y in hull:
+            u, v = x - cx, y - cy
+            distance = (yy * u * u - 2 * xy * u * v + xx * v * v) / det
+            if distance > farthest:
+                farthest, dx, dy = distance, u, v
+        if farthest <= 2.01:
+            break
+        step = (farthest - 2) / (3 * farthest)
+        cx += step * dx
+        cy += step * dy
+        xx = (1 - step) * (xx + step * dx * dx)
+        yy = (1 - step) * (yy + step * dy * dy)
+        xy = (1 - step) * (xy + step * dx * dy)
+
+    delta = math.hypot(xx - yy, 2 * xy)
+    major, minor = xx + yy + delta, xx + yy - delta
+    check(minor > 0.0001 * major, "Walk a wider turn before fitting.")
+    a, b = math.sqrt(major), math.sqrt(minor)
+    heading = math.degrees(math.atan2(2 * xy, xx - yy)) / 2 % 180
+    if b > 0.99 * a:
+        heading = orbit.heading
+        b = a
+    angle = math.radians(heading)
+    c, s = math.cos(angle), math.sin(angle)
+    # A finite iteration budget can leave extreme points just outside.
+    scale = 1.03 * max(
+        math.hypot((c * (x - cx) + s * (y - cy)) / a, (c * (y - cy) - s * (x - cx)) / b)
+        for x, y in hull
+    )
+    return replace(
+        orbit, cx=cx, cy=cy, a=a * scale, b=b * scale, heading=heading
+    ).canonical()
