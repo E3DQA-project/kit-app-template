@@ -27,6 +27,7 @@ from omni import ui
 from omni.kit.widget.viewport import ViewportWidget
 from pxr import Gf, Sdf, Usd, UsdGeom
 
+from .mos import read_tracks
 from .model import Frame, Session, WalkTrail, check, dot, fit_walk, load, payload, save
 
 ORANGE = 0xFF3685FF
@@ -104,6 +105,8 @@ class EllipseCalibration(omni.ext.IExt):
         self.ctx = omni.usd.get_context()
         self.stage = None
         self.job = None
+        self.mos_window = self.mos_task = None
+        self.mos_tracks = []
         self.editor = None
         self.layer = None
         self.widget = None
@@ -265,6 +268,13 @@ class EllipseCalibration(omni.ext.IExt):
                 self.job = None
 
     def close(self):
+        if self.mos_task:
+            self.mos_task.cancel()
+            self.mos_task = None
+        if self.mos_window:
+            self.mos_window.destroy()
+            self.mos_window = None
+        self.mos_tracks = []
         if self.job:
             self.job.cancel()
             self.job = None
@@ -382,6 +392,7 @@ class EllipseCalibration(omni.ext.IExt):
                                 ui.Label(label, style={"color": color})
                 with ui.HStack(height=22, spacing=5):
                     self.projection = ui.Label("", style={"color": GOLD})
+                    ui.Button("MOS tracks", width=92, clicked_fn=self.open_mos)
                     self.show_trail = ui.SimpleBoolModel(True)
                     ui.CheckBox(self.show_trail, width=20)
                     self.show_trail.add_value_changed_fn(lambda _: self.draw())
@@ -456,6 +467,17 @@ class EllipseCalibration(omni.ext.IExt):
                     color=PINK if key == "turn" else TEAL,
                     thickness=1.5,
                 )
+            for track, color, show, _ in self.mos_tracks:
+                if show.as_bool:
+                    if len(track.line) == 1:
+                        mark(track.line[0], color, 6)
+                    else:
+                        sc.Curve(
+                            [point(p) for p in track.line],
+                            curve_type=sc.Curve.CurveType.LINEAR,
+                            colors=[color] * len(track.line),
+                            thicknesses=[2.5] * len(track.line),
+                        )
             if self.show_trail.as_bool:
                 for trail, tint in (
                     (self.playback_trail, 0xFF95C0FF),
@@ -572,11 +594,136 @@ class EllipseCalibration(omni.ext.IExt):
             self.status.text = str(exc)
             self.sync()
 
+    def open_mos(self):
+        if self.mos_window:
+            self.mos_window.visible = True
+            self.mos_window.focus()
+            return
+        self.mos_window = ui.Window(
+            "MOS trajectories", width=392, height=390, position_x=390, position_y=86
+        )
+        with self.mos_window.frame:
+            with ui.VStack(spacing=6):
+                ui.Label(
+                    "PILOT   /   " + self.path.parent.name,
+                    height=22,
+                    style={"color": TEAL},
+                )
+                with ui.HStack(height=26, spacing=5):
+                    self.mos_folder = ui.StringField(
+                        tooltip="Paste the Pilot formal results folder"
+                    )
+                    self.mos_folder.model.set_value(
+                        os.environ.get("PILOT_FORMAL_DIR", "")
+                    )
+                    ui.Button("Import", width=76, clicked_fn=self.import_mos)
+                self.mos_note = ui.Label(
+                    "Paste a formal results folder. Only this scene is loaded.",
+                    height=34,
+                    word_wrap=True,
+                )
+                with ui.HStack(height=20):
+                    ui.Label("Show", width=52)
+                    ui.Label("Fit", width=45)
+                    ui.Label("Participant  /  trajectory")
+                    ui.Label("Samples", width=80)
+                with ui.ScrollingFrame(
+                    horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF
+                ):
+                    self.mos_rows = ui.Frame()
+                self.mos_total = ui.Label("No trajectories loaded", height=20)
+                with ui.HStack(height=30, spacing=6):
+                    ui.Button("Clear MOS", width=100, clicked_fn=self.clear_mos)
+                    ui.Button(
+                        "Fit selected",
+                        clicked_fn=self.fit_mos,
+                        style={"Button": {"background_color": 0xFF236A93}},
+                    )
+
+    def import_mos(self):
+        if self.job or self.mos_task:
+            return
+        self.mos_note.text = "Reading Pilot records..."
+        self.mos_task = asyncio.ensure_future(self.load_mos())
+
+    async def load_mos(self):
+        try:
+            self.verify_scene()
+            tracks, summary = await asyncio.to_thread(
+                read_tracks, self.mos_folder.model.as_string, self.scene, self.frame
+            )
+            self.verify_scene()
+            if tracks:
+                self.set_tracks(tracks)
+            self.mos_note.text = summary + (
+                "" if tracks else ". Current selection unchanged."
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.mos_note.text = str(exc)
+        finally:
+            self.mos_task = None
+
+    def clear_mos(self):
+        if not self.mos_task:
+            self.set_tracks([])
+            self.mos_note.text = "Imported tracks cleared."
+
+    def set_tracks(self, tracks):
+        self.mos_tracks = []
+        colors = (
+            0xFFFFBE65,
+            0xFF8F75FF,
+            0xFF5CEAFF,
+            0xFFFF99CD,
+            0xFF88EF91,
+            0xFFFFE988,
+        )
+        with self.mos_rows:
+            with ui.VStack(spacing=2):
+                for i, track in enumerate(tracks):
+                    color = colors[i % len(colors)]
+                    show, fit = ui.SimpleBoolModel(True), ui.SimpleBoolModel(True)
+                    self.mos_tracks.append((track, color, show, fit))
+                    with ui.HStack(height=25):
+                        ui.CheckBox(show, width=52)
+                        ui.CheckBox(fit, width=45)
+                        ui.Label(track.label, style={"color": color})
+                        ui.Label(str(track.count), width=80)
+                    show.add_value_changed_fn(self.mos_selection)
+                    fit.add_value_changed_fn(self.mos_selection)
+        self.mos_selection()
+
+    def mos_selection(self, *_):
+        shown = sum(show.as_bool for _, _, show, _ in self.mos_tracks)
+        selected = sum(fit.as_bool for _, _, _, fit in self.mos_tracks)
+        self.mos_total.text = f"{shown} visible     /     {selected} selected for fit"
+        self.draw()
+
+    def fit_mos(self):
+        if self.job or self.mos_task:
+            return
+        selected = [track for track, _, _, fit in self.mos_tracks if fit.as_bool]
+        if not selected:
+            self.mos_note.text = "Select at least one track in the Fit column."
+            return
+        self.apply_fit(
+            (p for track in selected for p in track.boundary),
+            f"{len(selected)} MOS tracks",
+        )
+        self.mos_note.text = self.status.text
+
     def fit_walk(self):
+        self.apply_fit(
+            (xy for _, xy in self.walk.points),
+            f"{len(self.walk.points)} manual points",
+            manual=True,
+        )
+
+    def apply_fit(self, points, source, manual=False):
         if self.job:
             return
         try:
-            fitted = fit_walk((xy for _, xy in self.walk.points), self.s.orbit)
+            fitted = fit_walk(points, self.s.orbit)
         except ValueError as exc:
             self.status.text = str(exc)
             return
@@ -585,8 +732,9 @@ class EllipseCalibration(omni.ext.IExt):
         }
         self.edit(**{key: getattr(fitted, key) for key in self.before_fit})
         self.fit()
-        self.show_trail.set_value(True)
-        self.status.text = f"Fitted {len(self.walk.points)} manual points + 3% margin. Drag mint handles to resize or pink to rotate."
+        if manual:
+            self.show_trail.set_value(True)
+        self.status.text = f"Fitted {source} + 3% margin. Drag mint handles to resize or pink to rotate."
 
     def undo_fit(self):
         if self.job or not self.before_fit:

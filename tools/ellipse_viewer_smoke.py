@@ -2,6 +2,7 @@
 
 import asyncio
 import gc
+import json
 import os
 import tempfile
 import traceback
@@ -11,6 +12,7 @@ import omni.kit.app
 import omni.kit.viewport.utility as vu
 import omni.usd
 from nycu.ellipse_calibration.extension import EllipseCalibration
+from nycu.ellipse_calibration.model import fit_walk
 from pxr import Gf, Usd
 from usdz_folder_browser.extension import UsdzFolderBrowserExtension
 
@@ -90,6 +92,49 @@ async def smoke():
     e.clear_trail()
     assert not e.walk.points
     assert e.aligned()
+    with tempfile.TemporaryDirectory() as folder:
+        for i, x in enumerate((1, 4, 20)):
+            row = dict(
+                phase="formal",
+                mode="interactive",
+                asset=str(scene),
+                participant_code=f"synthetic-{i}",
+                session_id=str(i),
+                item=1,
+                trajectory=dict(
+                    schema="usd-camera-world-v1",
+                    up_axis="Y",
+                    meters_per_unit=e.scene["units"],
+                    samples=[
+                        dict(position_xyz=p) for p in [(0, 0, 0), (x, 0, 1), (0, 0, -2)]
+                    ],
+                ),
+            )
+            (Path(folder) / f"{i}.json").write_text(json.dumps(row))
+        e.open_mos()
+        e.mos_folder.model.set_value(folder)
+        e.import_mos()
+        await e.mos_task
+        assert len(e.mos_tracks) == 3, e.mos_note.text
+        e.mos_tracks[1][2].set_value(False)
+        e.mos_tracks[2][3].set_value(False)
+        e.fit_mos()
+        assert e.s.orbit == fit_walk([(0, 0), (1, -1), (4, -1), (0, 2)], previous)
+        assert e.aligned() and not e.walk.points
+        e.edit(a=e.s.orbit.a + 1)
+        e.undo_fit()
+        assert e.s.orbit == previous
+        for _, _, _, fit in e.mos_tracks:
+            fit.set_value(False)
+        e.fit_mos()
+        assert e.s.orbit == previous and "Select" in e.mos_note.text
+        e.clear_mos()
+        assert not e.mos_tracks
+        e.mos_window.visible = False
+        print(
+            "SMOKE: MOS import, independent show/fit, edit, undo, empty selection PASS",
+            flush=True,
+        )
     with tempfile.TemporaryDirectory() as folder:
         e.folder.model.set_value(folder)
         e.edit(count=301, width=320, height_px=180)
