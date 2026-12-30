@@ -14,6 +14,8 @@ class Track:
     line: tuple
     boundary: tuple
     count: int
+    person: int
+    positions: tuple
 
 
 def project(position, transform, frame):
@@ -79,6 +81,8 @@ def read_tracks(folder, scene, frame):
                     line,
                     boundary,
                     len(points),
+                    person,
+                    tuple(set(points)),
                 )
             )
             seen.add(key)

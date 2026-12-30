@@ -3,6 +3,7 @@
 import asyncio
 import gc
 import json
+import math
 import os
 import tempfile
 import traceback
@@ -57,6 +58,24 @@ async def smoke():
     )
     assert e.vp.camera_path == e.cam.GetPath()
     print("SMOKE: initial camera and white/blue marker overlap PASS", flush=True)
+    # The right camera alone moves. Its USD projection must match overlay NDC.
+    for h in (1.0, 2.5, 1.5):
+        e.view_height.model.set_value(h)
+        await wait(3)
+        camera = e.top.GetCamera(Usd.TimeCode.Default())
+        m = (
+            camera.frustum.ComputeViewMatrix()
+            * camera.frustum.ComputeProjectionMatrix()
+        )
+        u, v = e.anchor
+        world = e.frame.world(u + e.span * 0.3, v - e.span * 0.2, e.s.orbit.height)
+        ndc = m.Transform(Gf.Vec3d(*world))
+        assert abs(ndc[0] - 0.6) < 1e-5 and abs(ndc[1] + 0.4) < 1e-5, ndc
+        assert e.manual and not e.walk.points and e.cam.GetPath() == e.vp.camera_path
+    e.indoor.set_value(False)
+    assert abs(e.top.GetFocalLengthAttr().Get() - 20 * e.span) < 0.001
+    e.indoor.set_value(True)
+    print("SMOKE: indoor plane projection, height and high view PASS", flush=True)
     e.preview()
     assert e.aligned() and not e.walk.points
     e.rec._on_start_recording()
@@ -128,6 +147,24 @@ async def smoke():
             fit.set_value(False)
         e.fit_mos()
         assert e.s.orbit == previous and "Select" in e.mos_note.text
+        # Exercise the robust path with real importer and a single distant sample.
+        row["trajectory"]["samples"] = [
+            dict(position_xyz=[math.cos(i / 15), 0, math.sin(i / 15)])
+            for i in range(100)
+        ]
+        row["trajectory"]["samples"].append(dict(position_xyz=[35, 0, 35]))
+        (Path(folder) / "2.json").write_text(json.dumps(row))
+        e.import_mos()
+        await e.mos_task
+        e.mos_tracks[0][3].set_value(False)
+        e.mos_tracks[1][3].set_value(False)
+        e.fit_mos(True)
+        assert "Robust" in e.status.text and e.s.orbit.a < 1.1, e.status.text
+        assert abs(e.top.GetFocalLengthAttr().Get() - 15) < 0.001
+        e.edit(a=1.5)
+        e.undo_fit()
+        assert e.s.orbit == previous
+        print("SMOKE: robust MOS fit, view height, edit and undo PASS", flush=True)
         e.clear_mos()
         assert not e.mos_tracks
         e.mos_window.visible = False

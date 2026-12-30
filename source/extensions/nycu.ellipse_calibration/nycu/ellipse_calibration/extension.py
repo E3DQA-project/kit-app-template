@@ -28,6 +28,7 @@ from omni.kit.widget.viewport import ViewportWidget
 from pxr import Gf, Sdf, Usd, UsdGeom
 
 from .mos import read_tracks
+from .robust import fit_robust
 from .model import Frame, Session, WalkTrail, check, dot, fit_walk, load, payload, save
 
 ORANGE = 0xFF3685FF
@@ -311,7 +312,7 @@ class EllipseCalibration(omni.ext.IExt):
 
     def build(self):
         self.editor = ui.Window(
-            "Exploration envelope", width=772, height=734, position_x=797, position_y=62
+            "Exploration envelope", width=772, height=768, position_x=797, position_y=62
         )
         self.editor.set_visibility_changed_fn(
             lambda visible: None if visible else self.close()
@@ -345,7 +346,7 @@ class EllipseCalibration(omni.ext.IExt):
                             ("a", "Major a"),
                             ("b", "Minor b"),
                             ("heading", "Heading (deg)"),
-                            ("height", "Height"),
+                            ("height", "Orbit height"),
                             ("phase", "Phase (deg)"),
                             ("direction", "Direction +/-1"),
                             ("fps", "Frames / sec"),
@@ -390,6 +391,26 @@ class EllipseCalibration(omni.ext.IExt):
                                 ("Now", WHITE),
                             ]:
                                 ui.Label(label, style={"color": color})
+                with ui.HStack(height=25, spacing=5):
+                    self.indoor = ui.SimpleBoolModel(True)
+                    ui.CheckBox(self.indoor, width=18)
+                    ui.Label("Indoor", width=49)
+                    ui.Label("View height", width=86)
+                    self.view_height = ui.FloatSlider(
+                        min=0.25,
+                        max=6.0,
+                        precision=2,
+                        tooltip="Above orbit plane, scene units. Auto-adjusts field of view.",
+                    )
+                    self.view_height.model.set_value(1.5)
+                    self.indoor.add_value_changed_fn(self.change_view_height)
+                    self.view_height.model.add_value_changed_fn(self.change_view_height)
+                    ui.Label("Robust keep %", width=105)
+                    self.keep = ui.IntSlider(min=90, max=99, width=90)
+                    self.keep.model.set_value(95)
+                    ui.Button(
+                        "Robust walk", width=110, clicked_fn=lambda: self.fit_walk(True)
+                    )
                 with ui.HStack(height=22, spacing=5):
                     self.projection = ui.Label("", style={"color": GOLD})
                     ui.Button("MOS tracks", width=92, clicked_fn=self.open_mos)
@@ -600,7 +621,7 @@ class EllipseCalibration(omni.ext.IExt):
             self.mos_window.focus()
             return
         self.mos_window = ui.Window(
-            "MOS trajectories", width=392, height=390, position_x=390, position_y=86
+            "MOS trajectories", width=392, height=576, position_x=390, position_y=86
         )
         with self.mos_window.frame:
             with ui.VStack(spacing=6):
@@ -633,11 +654,18 @@ class EllipseCalibration(omni.ext.IExt):
                     self.mos_rows = ui.Frame()
                 self.mos_total = ui.Label("No trajectories loaded", height=20)
                 with ui.HStack(height=30, spacing=6):
-                    ui.Button("Clear MOS", width=100, clicked_fn=self.clear_mos)
+                    ui.Button("Clear MOS", width=90, clicked_fn=self.clear_mos)
                     ui.Button(
                         "Fit selected",
                         clicked_fn=self.fit_mos,
                         style={"Button": {"background_color": 0xFF236A93}},
+                    )
+
+                    ui.Button(
+                        "Robust fit",
+                        clicked_fn=lambda: self.fit_mos(True),
+                        tooltip="Use the Robust keep % from the editor. Each participant has equal total weight.",
+                        style={"Button": {"background_color": 0xFF705628}},
                     )
 
     def import_mos(self):
@@ -699,7 +727,7 @@ class EllipseCalibration(omni.ext.IExt):
         self.mos_total.text = f"{shown} visible     /     {selected} selected for fit"
         self.draw()
 
-    def fit_mos(self):
+    def fit_mos(self, robust=False):
         if self.job or self.mos_task:
             return
         selected = [track for track, _, _, fit in self.mos_tracks if fit.as_bool]
@@ -709,21 +737,31 @@ class EllipseCalibration(omni.ext.IExt):
         self.apply_fit(
             (p for track in selected for p in track.boundary),
             f"{len(selected)} MOS tracks",
+            groups=[(track.person, track.positions) for track in selected]
+            if robust
+            else None,
         )
         self.mos_note.text = self.status.text
 
-    def fit_walk(self):
+    def fit_walk(self, robust=False):
         self.apply_fit(
             (xy for _, xy in self.walk.points),
             f"{len(self.walk.points)} manual points",
             manual=True,
+            groups=[(0, [xy for _, xy in self.walk.points])] if robust else None,
         )
 
-    def apply_fit(self, points, source, manual=False):
+    def apply_fit(self, points, source, manual=False, groups=None):
         if self.job:
             return
         try:
-            fitted = fit_walk(points, self.s.orbit)
+            if groups is None:
+                fitted = fit_walk(points, self.s.orbit)
+                message = f"Fitted {source} + 3% margin. Drag mint handles to resize or pink to rotate."
+            else:
+                percent = self.keep.model.as_int
+                fitted, coverage = fit_robust(groups, self.s.orbit, percent)
+                message = f"Robust {percent}%  /  {source}  /  {coverage:.1%} weighted coverage after margin."
         except ValueError as exc:
             self.status.text = str(exc)
             return
@@ -734,7 +772,7 @@ class EllipseCalibration(omni.ext.IExt):
         self.fit()
         if manual:
             self.show_trail.set_value(True)
-        self.status.text = f"Fitted {source} + 3% margin. Drag mint handles to resize or pink to rotate."
+        self.status.text = message
 
     def undo_fit(self):
         if self.job or not self.before_fit:
@@ -766,33 +804,42 @@ class EllipseCalibration(omni.ext.IExt):
         self.aerial = not self.aerial
         self.update_top()
 
+    def change_view_height(self, *_):
+        if self.stage and self.top:
+            self.update_top()
+
     def update_top(self):
         f = self.frame
+        indoor = self.aerial and self.indoor.as_bool
+        distance = self.view_height.model.as_float if indoor else self.span * 2
+        self.view_height.enabled = indoor
         with Usd.EditContext(self.stage, self.layer):
             self.top_op.Set(
                 matrix(
                     (
-                        f.world(*self.anchor, self.s.orbit.height + self.span * 2),
+                        f.world(*self.anchor, self.s.orbit.height + distance),
                         f.u,
                         f.v,
                         f.n,
                     )
                 )
             )
-            # Distance = 2 * span. A focal/aperture ratio of 2 makes one
-            # texture width exactly span units on the orbit plane.
+            # Distance * aperture / focal length must equal the overlay span.
             self.projection.text = (
-                "AERIAL   /   Perspective - true scale only at orbit height"
+                ("INDOOR" if indoor else "AERIAL")
+                + "   /   True scale at orbit height only"
                 if self.aerial
                 else "ORTHOGRAPHIC   /   RTX may not display Gaussian splats"
             )
             self.top.GetProjectionAttr().Set(
                 "perspective" if self.aerial else "orthographic"
             )
-            self.top.GetFocalLengthAttr().Set(self.span * 20)
+            self.top.GetFocalLengthAttr().Set(distance * 10)
             self.top.GetHorizontalApertureAttr().Set(self.span * 10)
             self.top.GetVerticalApertureAttr().Set(self.span * 10)
-            self.top.GetClippingRangeAttr().Set(Gf.Vec2f(0.001, self.span * 10))
+            self.top.GetClippingRangeAttr().Set(
+                Gf.Vec2f(min(0.001, distance / 10), max(self.span * 10, distance * 5))
+            )
 
     def sync(self):
         self.syncing = True
