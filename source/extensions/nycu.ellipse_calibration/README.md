@@ -42,3 +42,9 @@ export KIT_RELEASE=/mnt/gen5_SSD/pierce/kit-app-template/_build/linux-x86_64/rel
 export ELLIPSE_SMOKE_USDZ=/mnt/gen5_SSD/pierce/E3DQA_dataset/Matrix-3D_openusd/matrix3d_output_full/batch/photorealistic/index_0534/generated_3dgs_opt.usdz
 ./run_ellipse_viewer.sh --/app/settings/persistent=false --/app/file/ignoreUnsavedOnExit=true --exec "$PWD/tools/ellipse_viewer_smoke.py"
 ```
+
+## 走訪軌跡
+
+在左側觀察視窗按住滑鼠右鍵搭配 WASD 移動。右側橘線記錄手動走訪與播放走過的路，白點與短線標示目前相機的水平位置及朝向。青色橢圓仍是可編輯的探索界。切到 Initial、Preview、拖動時間軸或修改橢圓時，軌跡會分段，避免將跳轉誤畫成移動。軌跡以世界水平面投影，垂直升降不增加水平路程。
+
+取消勾選 Walk trail 只隱藏軌跡，Clear trail 清除歷史。保留最近 2048 個取樣點，關閉模式或切換場景後重置。軌跡只顯示於編輯窗，不寫入校準 JSON 或匯出的相機影片。

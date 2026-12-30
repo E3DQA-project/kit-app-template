@@ -124,3 +124,27 @@ class OrbitTests(unittest.TestCase):
             save(p, payload(Orbit(), scene), True)
             with self.assertRaisesRegex(ValueError, "units"):
                 load(p, dict(scene, units=0.01), True)
+
+
+class WalkTrailTests(unittest.TestCase):
+    def test_jump_is_not_a_walk(self):
+        from nycu.ellipse_calibration.model import WalkTrail
+
+        trail = WalkTrail()
+        trail.jump((0, 0))
+        trail.visit((0.001, 0), 0.01)
+        self.assertFalse(trail.points)
+        trail.visit((1, 0), 0.01)
+        trail.jump((10, 0))
+        trail.jump((20, 0))
+        trail.visit((20, 1), 0.01)
+        self.assertEqual(list(trail.strokes()), [[(0, 0), (1, 0)], [(20, 0), (20, 1)]])
+
+    def test_bounded_and_projected(self):
+        from nycu.ellipse_calibration.model import WalkTrail
+
+        trail = WalkTrail(4)
+        frame = Frame()
+        for i in range(12):
+            trail.visit(frame.plane((i, 2 * i, 3)), 0.01)
+        self.assertEqual(list(trail.strokes()), [[(i, -3) for i in range(8, 12)]])

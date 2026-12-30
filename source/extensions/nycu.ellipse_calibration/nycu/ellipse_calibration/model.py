@@ -4,6 +4,7 @@ import json
 import math
 import os
 import tempfile
+from collections import deque
 from dataclasses import asdict, dataclass, replace
 
 
@@ -185,3 +186,38 @@ def save(path, data, overwrite=False):
         finally:
             if os.path.exists(temp):
                 os.unlink(temp)
+
+
+class WalkTrail:
+    """Bounded horizontal samples. A jump seeds the next stroke without joining it."""
+
+    def __init__(self, limit=2048):
+        self.points = deque(maxlen=limit)
+        self.last = None
+        self.new_stroke = True
+
+    def jump(self, xy):
+        self.last = xy
+        self.new_stroke = True
+
+    def visit(self, xy, spacing):
+        if self.last is None:
+            self.jump(xy)
+        if math.dist(self.last, xy) < spacing:
+            return
+        if self.new_stroke:
+            self.points.append((True, self.last))
+            self.new_stroke = False
+        self.points.append((False, xy))
+        self.last = xy
+
+    def strokes(self):
+        line = []
+        for start, xy in self.points:
+            if start:
+                if len(line) > 1:
+                    yield line
+                line = []
+            line.append(xy)
+        if len(line) > 1:
+            yield line

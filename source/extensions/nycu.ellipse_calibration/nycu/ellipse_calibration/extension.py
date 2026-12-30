@@ -27,8 +27,9 @@ from omni import ui
 from omni.kit.widget.viewport import ViewportWidget
 from pxr import Gf, Sdf, Usd, UsdGeom
 
-from .model import Frame, Session, check, dot, load, payload, save
+from .model import Frame, Session, WalkTrail, check, dot, load, payload, save
 
+ORANGE = 0xFF3685FF
 TEAL = 0xFFCFED42
 GOLD = 0xFF51CFFF
 PINK = 0xFFB575FF
@@ -227,6 +228,7 @@ class EllipseCalibration(omni.ext.IExt):
                 self.op = self.cam.AddTransformOp()
                 self.top_op = self.top.AddTransformOp()
             self.s = Session()
+            self.trail = WalkTrail()
             self.aerial = True
             self.span = 16.0
             self.anchor = (0.0, 0.0)
@@ -364,7 +366,13 @@ class EllipseCalibration(omni.ext.IExt):
                                 ("Now", WHITE),
                             ]:
                                 ui.Label(label, style={"color": color})
-                self.projection = ui.Label("", height=20, style={"color": GOLD})
+                with ui.HStack(height=22, spacing=5):
+                    self.projection = ui.Label("", style={"color": GOLD})
+                    self.show_trail = ui.SimpleBoolModel(True)
+                    ui.CheckBox(self.show_trail, width=20)
+                    self.show_trail.add_value_changed_fn(lambda _: self.draw())
+                    ui.Label("Walk trail", width=80, style={"color": ORANGE})
+                    ui.Button("Clear trail", width=96, clicked_fn=self.clear_trail)
                 self.readout = ui.Label("", height=20)
                 self.slider = ui.IntSlider(min=0, max=299, height=23)
                 self.slider.model.add_value_changed_fn(self.scrub)
@@ -434,19 +442,48 @@ class EllipseCalibration(omni.ext.IExt):
                     color=PINK if key == "turn" else TEAL,
                     thickness=1.5,
                 )
+            if self.show_trail.as_bool:
+                for stroke in self.trail.strokes():
+                    positions = [point(p) for p in stroke]
+                    for color, width in ((0xCC151515, 6), (ORANGE, 3.5)):
+                        sc.Curve(
+                            positions,
+                            curve_type=sc.Curve.CurveType.LINEAR,
+                            colors=[color] * len(stroke),
+                            thicknesses=[width] * len(stroke),
+                        )
             for key, xy in handles.items():
                 mark(xy, 0xFF262222, 18)
                 mark(xy, PINK if key == "turn" else TEAL, 13)
             mark(self.frame.plane(self.scene["initial"]["position"]), BLUE, 15)
             mark(o.xy(0), GOLD, 17)
-            xy = o.xy(self.s.index)
+            xy, forward = self.marker
+            mark(xy, 0xFF151515, 13)
             mark(xy, WHITE, 9)
             sc.Line(
                 point(xy),
-                point(tuple(x + 0.16 * (y - x) for x, y in zip(xy, handles["center"]))),
+                point(tuple(x + 0.045 * self.span * d for x, d in zip(xy, forward))),
                 color=WHITE,
                 thickness=3,
             )
+
+    def clear_trail(self):
+        self.trail.points.clear()
+        self.trail.jump(self.marker[0])
+        self.draw()
+
+    def track(self, transform, *, jump=False):
+        xy = self.frame.plane(transform.ExtractTranslation())
+        look = -transform.GetRow3(2)
+        marker = (xy, (dot(look, self.frame.u), dot(look, self.frame.v)))
+        if jump:
+            self.trail.jump(xy)
+        else:
+            self.trail.visit(xy, self.span / 968)
+            if marker == self.marker:
+                return
+        self.marker = marker
+        self.draw()
 
     def mouse(self, x, y):
         return (
@@ -576,6 +613,7 @@ class EllipseCalibration(omni.ext.IExt):
     def render(self):
         o = self.s.orbit
         self.manual = False
+        self.tracked_path = self.cam.GetPath()
         self.vp.fill_frame = False
         self.vp.resolution_scale = 1.0
         self.vp.resolution = (o.width, o.height_px)
@@ -593,7 +631,7 @@ class EllipseCalibration(omni.ext.IExt):
         with Usd.EditContext(self.stage, self.layer):
             self.op.Set(self.expected)
         self.sync()
-        self.draw()
+        self.track(self.expected, jump=not self.s.playing)
 
     def pause(self):
         self.s.playing = False
@@ -615,6 +653,7 @@ class EllipseCalibration(omni.ext.IExt):
         if not self.job:
             self.pause()
             self.manual = True
+            self.tracked_path = self.cam.GetPath()
             self.vp.camera_path = self.cam.GetPath()
             with Usd.EditContext(self.stage, self.layer):
                 self.op.Set(self.initial.transform)
@@ -628,6 +667,7 @@ class EllipseCalibration(omni.ext.IExt):
                         self.initial.clippingRange.min, self.initial.clippingRange.max
                     )
                 )
+            self.track(self.initial.transform, jump=True)
             self.vp.resolution = (
                 self.s.orbit.width,
                 round(
@@ -657,12 +697,25 @@ class EllipseCalibration(omni.ext.IExt):
         )
 
     def tick(self, event):
-        if self.job or self.manual:
+        if self.job:
             return
-        if not self.aligned():
+        if not self.manual and not self.aligned():
             self.manual = True
             self.pause()
-            self.status.text = "Manual camera • Preview returns to the selected frame."
+            self.status.text = (
+                "Preview returns to the selected frame. Play follows the ellipse."
+            )
+        if self.manual:
+            path = self.vp.camera_path
+            if not path:
+                return
+            camera = UsdGeom.Camera.Get(self.stage, path)
+            if camera:
+                self.track(
+                    camera.ComputeLocalToWorldTransform(self.vp.time),
+                    jump=path != self.tracked_path,
+                )
+                self.tracked_path = path
         elif self.s.playing:
             o = self.s.orbit
             index = min(o.count - 1, int((time.monotonic() - self.started) * o.fps))

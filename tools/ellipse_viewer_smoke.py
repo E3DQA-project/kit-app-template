@@ -11,6 +11,7 @@ import omni.kit.app
 import omni.kit.viewport.utility as vu
 import omni.usd
 from nycu.ellipse_calibration.extension import EllipseCalibration
+from pxr import Gf, Usd
 from usdz_folder_browser.extension import UsdzFolderBrowserExtension
 
 app = omni.kit.app.get_app()
@@ -54,8 +55,22 @@ async def smoke():
     e.fields["a"].model.set_value(5.5)
     e.number("a", e.fields["a"].model)
     assert e.s.index == 100 and e.aligned() and e.expected != original
+    assert not e.trail.points
+    for offset in (1, 2):
+        with Usd.EditContext(stage, e.layer):
+            moved = Gf.Matrix4d(e.expected)
+            moved.SetTranslateOnly(
+                e.expected.ExtractTranslation() + Gf.Vec3d(offset, 0, 0)
+            )
+            e.op.Set(moved)
+        await wait(3)
+        assert e.manual and e.marker[0] == e.frame.plane(moved.ExtractTranslation())
+    assert len(e.trail.points) == 3
     e.reset()
     e.preview()
+    assert len(e.trail.points) == 3
+    e.clear_trail()
+    assert not e.trail.points
     assert e.aligned()
     with tempfile.TemporaryDirectory() as folder:
         e.folder.model.set_value(folder)
@@ -70,7 +85,8 @@ async def smoke():
         e.play()
         await wait(10)
         e.pause()
-        assert e.s.index > 100
+        assert e.s.index > 100 and e.trail.points
+        visited = list(e.trail.points)
         e.editor.focus()
         e.export()
         await wait(15)
@@ -82,6 +98,11 @@ async def smoke():
         e.export()
         await e.job
         assert e.output("mp4").is_file(), e.status.text
+        assert list(e.trail.points) == visited
+        print(
+            "SMOKE: trail, manual marker, playback, jumps and export isolation PASS",
+            flush=True,
+        )
     e.close()
     await wait(10)
     assert not e.rec.calibration_active and str(vp.camera_path) == "/BrowserCamera"
