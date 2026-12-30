@@ -611,6 +611,7 @@ class MosAppExtension(omni.ext.IExt):
     # ── Lifecycle ──────────────────────────────────────────────────────────────
 
     def on_startup(self, _ext_id: str) -> None:
+        self._pilot = None
         self._state: str = _St.PROMPT
         self._participant: str = ""
         self._scenes: List[str] = []
@@ -666,6 +667,9 @@ class MosAppExtension(omni.ext.IExt):
         asyncio.ensure_future(self._deferred_start())
 
     def on_shutdown(self) -> None:
+        if self._pilot is not None:
+            self._pilot.destroy()
+            self._pilot = None
         self._unregister_keyboard()
         self._stage_sub = None
         self._render_sub = None
@@ -848,6 +852,11 @@ class MosAppExtension(omni.ext.IExt):
         app = omni.kit.app.get_app()
         for _ in range(8):
             await app.next_update_async()
+        if carb.settings.get_settings().get_as_bool("/exts/nycu.mos_app_extension/pilot"):
+            from .pilot import PilotWindow
+
+            self._pilot = PilotWindow()
+            return
         omni.log.info(f"[{_EXT_ID}] Showing participant prompt.")
         self._build_prompt_win()
 
